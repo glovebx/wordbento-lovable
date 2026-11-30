@@ -18,6 +18,7 @@ import {
   Droplets,
   Pen,
   Loader2,
+  Sparkles, // 新增
   Type // 新增
 } from 'lucide-react';
 import {
@@ -186,8 +187,8 @@ const ImageEditorDialog: React.FC<ImageEditorDialogProps> = ({
   const [shapes, setShapes] = useState<ShapeData[]>([]);
   const [selectedShapeId, setSelectedShapeId] = useState<string | null>(null);
   const [currentTool, setCurrentTool] = useState<ShapeType>('select');
-  const [currentFill, setCurrentFill] = useState('transparent');
-  const [currentStroke, setCurrentStroke] = useState('#ff6b6b');
+  const [currentFill, setCurrentFill] = useState('#ffffff');
+  const [currentStroke, setCurrentStroke] = useState('#ffffff');
   const [currentStrokeWidth, setCurrentStrokeWidth] = useState(4);
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   const [currentImageUrl, setCurrentImageUrl] = useState(imageUrl);
@@ -940,7 +941,80 @@ const ImageEditorDialog: React.FC<ImageEditorDialogProps> = ({
     }
   };
 
-const removeWatermark = useCallback(async () => {
+  const autoRemoveWatermark = useCallback(async () => {
+    if (!image) return;
+    
+    setIsRemovingWatermark(true);
+    
+    try {
+      // 使用当前显示的图片作为基础
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d')!;
+      canvas.width = image.width;
+      canvas.height = image.height;
+      ctx.drawImage(image, 0, 0);
+      
+      // 创建mask - 针对左上角水印
+      const maskCanvas = document.createElement('canvas');
+      maskCanvas.width = image.width;
+      maskCanvas.height = image.height;
+      const maskCtx = maskCanvas.getContext('2d')!;
+      
+      maskCtx.fillStyle = 'white';
+      // 根据图片比例设定水印区域，通常在左上角
+      // 设定一个更精确的范围覆盖“AI生成”及其边框
+      const x = 12;
+      const y = 12;
+      const watermarkWidth = Math.max(110, image.width * 0.11);
+      const watermarkHeight = Math.max(36, image.height * 0.038);
+      
+      // 绘制圆角矩形遮罩，更精确地覆盖水印
+      const radius = 6;
+      maskCtx.beginPath();
+      maskCtx.moveTo(x + radius, y);
+      maskCtx.lineTo(x + watermarkWidth - radius, y);
+      maskCtx.quadraticCurveTo(x + watermarkWidth, y, x + watermarkWidth, y + radius);
+      maskCtx.lineTo(x + watermarkWidth, y + watermarkHeight - radius);
+      maskCtx.quadraticCurveTo(x + watermarkWidth, y + watermarkHeight, x + watermarkWidth - radius, y + watermarkHeight);
+      maskCtx.lineTo(x + radius, y + watermarkHeight);
+      maskCtx.quadraticCurveTo(x, y + watermarkHeight, x, y + watermarkHeight - radius);
+      maskCtx.lineTo(x, y + radius);
+      maskCtx.quadraticCurveTo(x, y, x + radius, y);
+      maskCtx.closePath();
+      maskCtx.fill();
+      
+      // 获取mask数据
+      const maskData = maskCtx.getImageData(0, 0, canvas.width, canvas.height);
+      const binaryMask = new Uint8Array(canvas.width * canvas.height);
+      for (let i = 0; i < maskData.data.length; i += 4) {
+        binaryMask[i / 4] = maskData.data[i] > 128 ? 1 : 0;
+      }
+      
+      // 膨胀mask，确保覆盖白色边框，但半径减小以防过度扩散
+      const expandedMask = dilateMaskStrong(binaryMask, canvas.width, canvas.height, 2);
+      
+      // 执行强力填充
+      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const result = aggressiveInpainting(imageData, expandedMask);
+      
+      ctx.putImageData(result, 0, 0);
+      
+      const newDataUrl = canvas.toDataURL('image/png');
+      const newImg = new window.Image();
+      newImg.onload = () => {
+        setImage(newImg);
+        setSelectedShapeId(null);
+        selectedShapeTypeRef.current = null;
+        setIsRemovingWatermark(false);
+      };
+      newImg.src = newDataUrl;
+    } catch (error) {
+      console.error('Auto watermark removal failed:', error);
+      setIsRemovingWatermark(false);
+    }
+  }, [image]);
+
+  const removeWatermark = useCallback(async () => {
     if (!stageRef.current || !image || !imageAttrs) return;
     
     // const penShapes = shapes.filter(s => s.type === 'pen');
@@ -1400,6 +1474,28 @@ function dilateMaskStrong(mask: Uint8Array, width: number, height: number, radiu
           </div>
 
           <div className="w-px h-6 bg-border mx-2" />
+
+          {/* 新增：自动去除水印按钮 */}
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 gap-1 bg-primary/5 hover:bg-primary/10 border-primary/20"
+            onClick={autoRemoveWatermark}
+            disabled={isRemovingWatermark}
+            title="自动识别并去除左上角AI生成水印"
+          >
+            {isRemovingWatermark ? (
+              <>
+                <Loader2 className="h-3 w-3 animate-spin" />
+                <span className="text-xs">处理中...</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="h-3 w-3 text-primary" />
+                <span className="text-xs">自动去水印</span>
+              </>
+            )}
+          </Button>
 
           {/* 新增：去除水印按钮 */}
           <Button

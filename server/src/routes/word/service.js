@@ -1,8 +1,9 @@
 
-import { and, eq, inArray, gt, gte, lt, lte, isNull, asc, desc, sql as dsql, notInArray } from 'drizzle-orm';
+import { and, eq, inArray, gt, gte, lt, lte, isNull, asc, desc, sql as dsql, notInArray, ConsoleLogWriter } from 'drizzle-orm';
 import * as schema from '../../db/schema';
 import { sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
+import axios from 'axios';
 import { isQuoted, removeQuotes } from '../../utils/languageParser';
 import LanguageUtils from '../../utils/languageUtils';
 import { compressImageBufferWithPronunciation } from '../../utils/imageUtils'; // Import the new image utility
@@ -341,6 +342,8 @@ export const generateWordImage = async (c, db, userId, slug, example, force) => 
     const language = LanguageUtils.detectLanguage(wordToGenerate);
     const imageUrls = await generateImageByAi(c, userId, wordToGenerate, existingWord[0].phonetic, example.trim(), language, hasFreeQuota);
 
+    console.log('imageUrls', JSON.stringify(imageUrls))
+
     if (imageUrls && imageUrls.length > 0) {
         if (force) {
             const imageRecords = await db.select({ image_key: schema.images.image_key }).from(schema.images).where(eq(schema.images.word_id, existingWord[0].id));
@@ -350,7 +353,7 @@ export const generateWordImage = async (c, db, userId, slug, example, force) => 
             await db.delete(schema.images).where(eq(schema.images.word_id, existingWord[0].id));
         }
 
-        const allImageResults = await readImageBinaryStreams(imageUrls);
+        const allImageResults = await readImageBinaryStreams(c, imageUrls);
         const savedImageUrls = await Promise.all(allImageResults.filter(img => img.data).map(async (imageBinaryData) => {
             const objectKey = `${nanoid(10)}.jpeg`;
             const compressedData = await compressImageBufferWithPronunciation(imageBinaryData.data, existingWord[0].phonetic);
@@ -544,16 +547,48 @@ export const getSequenceWords = async (c, userId, db, limit, maxWordsId) => {
     };
 };
 
-const readImageBinaryStreams = async (imageUrls) => {
+const readImageBinaryStreams = async (c, imageUrls) => {
+    const REMOTE_HOST = c.env.REMOTE_API_SERVER_ENDPOINT;
+    const REMOTE_TOKEN = c.env.REMOTE_API_SERVER_TOKEN;
+
     const promises = imageUrls.map(async (url) => {
         try {
-            const response = await fetch(url, { mode: 'cors' });
-            if (!response.ok) {
-                return { url, error: `HTTP error: ${response.status}` };
+            let response;
+            if (REMOTE_HOST) {
+                // 采用后端代理的方式读取图片内容
+                const proxyUrl = `${REMOTE_HOST}/api/word/proxy-image`;
+                console.log(`Fetching image via proxy: ${proxyUrl} for ${url}`);
+                response = await axios.get(proxyUrl, {
+                    params: { url },
+                    headers: {
+                        'Authorization': `Wordbento-Auth-Key ${REMOTE_TOKEN}`
+                    },
+                    responseType: 'arraybuffer',
+                    timeout: 30000
+                });
+            } else {
+                // 直接读取
+                console.log(`Fetching image directly: ${url}`);
+                response = await axios.get(url, {
+                    headers: {
+                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36',
+                        'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+                        'Accept-Language': 'zh-CN,zh;q=0.9',
+                    },
+                    responseType: 'arraybuffer',
+                    timeout: 30000
+                });
             }
-            const data = await response.arrayBuffer();
-            return { url, data };
+
+            if (response && response.status === 200) {
+                console.log('url fetched successfully', url);
+                return { url, data: response.data };
+            } else {
+                console.log('url fetch failed', url, response?.status);
+                return { url, error: `HTTP error: ${response?.status}` };
+            }
         } catch (error) {
+            console.error(`Fetch failed for ${url}:`, error.message);
             return { url, error: error.message };
         }
     });

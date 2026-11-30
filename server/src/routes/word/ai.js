@@ -377,6 +377,8 @@ const callImageApi = async (llm, jsonData, isTextResponse = false) => {
         });
         if (!response.ok) return null;
         const data = await response.json();
+        console.log('llm.platform:', llm.platform, 'data:', JSON.stringify(data));
+        console.log('content:', data.choices[0].message.content);
         if (isTextResponse) {
             if (!data.choices || data.choices.length === 0 || !data.choices[0].message) return null;
             return data.choices[0].message.content;
@@ -514,6 +516,7 @@ ${style}
 };
 
 function extractHttpLinks(text) {
-    const urlRegex = /(https?:\/\/[^\s"]+)/g;
+    // const urlRegex = /(https?:\/\/[^\s"]+)/g;
+    const urlRegex = /https?:\/\/[^\s")]+/g;
     return text.match(urlRegex) || [];
 }

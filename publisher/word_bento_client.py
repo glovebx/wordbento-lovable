@@ -165,7 +165,7 @@ class WordBentoClient:
         self.state_file = state_file
         self.last_view_id_field = last_view_id_field
         self.session = requests.Session()
-        self.timeout = 360
+        self.timeout = 600
         
         # 设置公共请求头
         self.headers = {
