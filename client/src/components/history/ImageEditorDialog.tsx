@@ -954,32 +954,152 @@ const ImageEditorDialog: React.FC<ImageEditorDialogProps> = ({
       canvas.height = image.height;
       ctx.drawImage(image, 0, 0);
       
-      // 创建mask - 针对左上角水印
+      // --- 智能检测：基于“圆角矩形边框”检测 ---
+      // 扫描左上角区域 (宽30%, 高12%)
+      const scanW = Math.round(image.width * 0.30);
+      const scanH = Math.round(image.height * 0.12);
+      const scanData = ctx.getImageData(0, 0, scanW, scanH);
+      const pixels = scanData.data;
+      
+      const isWatermarkColor = (r: number, g: number, b: number) => {
+        // 水印边框通常是白色或极浅的灰色，R,G,B应该非常接近（中性色）
+        // 降低色差容忍度从 15 降到 8，提高亮度门槛从 145 到 160
+        // 这能有效过滤掉浅蓝色的天空背景
+        const brightness = (r + g + b) / 3;
+        const maxDiff = Math.max(Math.abs(r - g), Math.abs(g - b), Math.abs(r - b));
+        return brightness > 160 && maxDiff < 8;
+      };
+
+      // 1. 寻找矩形的左边界 (minX) 和右边界 (maxX)
+      let minX = -1, maxX = -1;
+      const colCounts = new Array(scanW).fill(0);
+      for (let x = 0; x < scanW; x++) {
+        for (let y = 0; y < scanH; y++) {
+          const idx = (y * scanW + x) * 4;
+          if (isWatermarkColor(pixels[idx], pixels[idx+1], pixels[idx+2])) {
+            colCounts[x]++;
+          }
+        }
+      }
+
+      // 寻找第一个显著的垂直线 (左边框)
+      const minVerticalLineLen = Math.max(10, Math.round(image.height * 0.012));
+      for (let x = Math.round(image.width * 0.005); x < scanW / 2; x++) {
+        if (colCounts[x] >= minVerticalLineLen) {
+          minX = x;
+          break;
+        }
+      }
+
+      // 寻找右边界 (maxX)
+      if (minX !== -1) {
+        // 寻找紧跟在内容之后的另一条垂直线，或者列密度显著下降的地方
+        // 水印通常有一定的宽度范围
+        const minW = Math.round(image.width * 0.06);
+        const maxW = Math.round(image.width * 0.20);
+        
+        let bestMaxX = -1;
+        let lastHighDensityX = -1;
+        
+        for (let x = minX + minW; x < Math.min(minX + maxW, scanW); x++) {
+          if (colCounts[x] >= minVerticalLineLen) {
+            lastHighDensityX = x;
+          } else if (lastHighDensityX !== -1 && x > lastHighDensityX + Math.round(image.width * 0.005)) {
+            // 出现明显间断，说明之前的 lastHighDensityX 可能是右边界
+            bestMaxX = lastHighDensityX;
+            break;
+          }
+        }
+        maxX = bestMaxX !== -1 ? bestMaxX : lastHighDensityX;
+      }
+
+      // 2. 寻找矩形的上边界 (minY) 和下边界 (maxY)
+      let minY = -1, maxY = -1;
+      const rowCounts = new Array(scanH).fill(0);
+      for (let y = 0; y < scanH; y++) {
+        for (let x = 0; x < scanW; x++) {
+          const idx = (y * scanW + x) * 4;
+          if (isWatermarkColor(pixels[idx], pixels[idx+1], pixels[idx+2])) {
+            rowCounts[y]++;
+          }
+        }
+      }
+
+      const minHorizontalLineLen = Math.max(25, Math.round(image.width * 0.035));
+      for (let y = Math.round(image.height * 0.005); y < scanH / 2; y++) {
+        if (rowCounts[y] >= minHorizontalLineLen) {
+          minY = y;
+          break;
+        }
+      }
+
+      if (minY !== -1) {
+        const minH = Math.round(image.height * 0.02);
+        const maxH = Math.round(image.height * 0.08);
+        let lastHighDensityY = -1;
+        for (let y = minY + minH; y < Math.min(minY + maxH, scanH); y++) {
+          if (rowCounts[y] >= minHorizontalLineLen) {
+            lastHighDensityY = y;
+          } else if (lastHighDensityY !== -1 && y > lastHighDensityY + Math.round(image.height * 0.005)) {
+            maxY = lastHighDensityY;
+            break;
+          }
+        }
+        if (maxY === -1) maxY = lastHighDensityY;
+      }
+
+      // 3. 最终判定与比例校验
+      let finalX, finalY, finalW, finalH;
+      const isReasonable = minX !== -1 && maxX !== -1 && minY !== -1 && maxY !== -1;
+      
+      if (isReasonable) {
+        let w = maxX - minX;
+        let h = maxY - minY;
+        
+        // 比例校验：水印通常宽是高的 3-4.5 倍
+        const ratio = w / h;
+        if (ratio > 5) {
+          // 宽度明显识别过度，按高度比例修正宽度
+          w = Math.round(h * 3.8);
+          maxX = minX + w;
+        } else if (ratio < 2.5) {
+          // 宽度识别不足，按高度比例修正
+          w = Math.round(h * 3.8);
+          maxX = minX + w;
+        }
+
+        const padding = Math.max(3, Math.round(image.width * 0.003));
+        finalX = minX - padding;
+        finalY = minY - padding;
+        finalW = (maxX - minX) + (padding * 2);
+        finalH = (maxY - minY) + (padding * 2);
+      } else {
+        // 回退逻辑：如果没检测到完整的矩形，采用保守的固定区域
+        finalX = Math.round(image.width * 0.01);
+        finalY = Math.round(image.height * 0.01);
+        finalW = Math.max(150, image.width * 0.15);
+        finalH = Math.max(40, image.height * 0.045);
+      }
+      
+      // 创建mask
       const maskCanvas = document.createElement('canvas');
       maskCanvas.width = image.width;
       maskCanvas.height = image.height;
       const maskCtx = maskCanvas.getContext('2d')!;
       
       maskCtx.fillStyle = 'white';
-      // 根据图片比例设定水印区域，通常在左上角
-      // 设定一个更精确的范围覆盖“AI生成”及其边框
-      const x = 12;
-      const y = 12;
-      const watermarkWidth = Math.max(110, image.width * 0.11);
-      const watermarkHeight = Math.max(36, image.height * 0.038);
-      
-      // 绘制圆角矩形遮罩，更精确地覆盖水印
-      const radius = 6;
+      // 绘制圆角矩形遮罩
+      const radius = 8;
       maskCtx.beginPath();
-      maskCtx.moveTo(x + radius, y);
-      maskCtx.lineTo(x + watermarkWidth - radius, y);
-      maskCtx.quadraticCurveTo(x + watermarkWidth, y, x + watermarkWidth, y + radius);
-      maskCtx.lineTo(x + watermarkWidth, y + watermarkHeight - radius);
-      maskCtx.quadraticCurveTo(x + watermarkWidth, y + watermarkHeight, x + watermarkWidth - radius, y + watermarkHeight);
-      maskCtx.lineTo(x + radius, y + watermarkHeight);
-      maskCtx.quadraticCurveTo(x, y + watermarkHeight, x, y + watermarkHeight - radius);
-      maskCtx.lineTo(x, y + radius);
-      maskCtx.quadraticCurveTo(x, y, x + radius, y);
+      maskCtx.moveTo(finalX + radius, finalY);
+      maskCtx.lineTo(finalX + finalW - radius, finalY);
+      maskCtx.quadraticCurveTo(finalX + finalW, finalY, finalX + finalW, finalY + radius);
+      maskCtx.lineTo(finalX + finalW, finalY + finalH - radius);
+      maskCtx.quadraticCurveTo(finalX + finalW, finalY + finalH, finalX + finalW - radius, finalY + finalH);
+      maskCtx.lineTo(finalX + radius, finalY + finalH);
+      maskCtx.quadraticCurveTo(finalX, finalY + finalH, finalX, finalY + finalH - radius);
+      maskCtx.lineTo(finalX, finalY + radius);
+      maskCtx.quadraticCurveTo(finalX, finalY, finalX + radius, finalY);
       maskCtx.closePath();
       maskCtx.fill();
       
@@ -990,7 +1110,7 @@ const ImageEditorDialog: React.FC<ImageEditorDialogProps> = ({
         binaryMask[i / 4] = maskData.data[i] > 128 ? 1 : 0;
       }
       
-      // 膨胀mask，确保覆盖白色边框，但半径减小以防过度扩散
+      // 膨胀mask，智能模式下膨胀半径可以稍微减小
       const expandedMask = dilateMaskStrong(binaryMask, canvas.width, canvas.height, 2);
       
       // 执行强力填充

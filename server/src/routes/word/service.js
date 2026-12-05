@@ -548,45 +548,30 @@ export const getSequenceWords = async (c, userId, db, limit, maxWordsId) => {
 };
 
 const readImageBinaryStreams = async (c, imageUrls) => {
-    const REMOTE_HOST = c.env.REMOTE_API_SERVER_ENDPOINT;
-    const REMOTE_TOKEN = c.env.REMOTE_API_SERVER_TOKEN;
+    // const REMOTE_HOST = c.env.REMOTE_API_SERVER_ENDPOINT;
+    // const REMOTE_TOKEN = c.env.REMOTE_API_SERVER_TOKEN;
 
     const promises = imageUrls.map(async (url) => {
         try {
-            let response;
-            if (REMOTE_HOST) {
-                // 采用后端代理的方式读取图片内容
-                const proxyUrl = `${REMOTE_HOST}/api/word/proxy-image`;
-                console.log(`Fetching image via proxy: ${proxyUrl} for ${url}`);
-                response = await axios.get(proxyUrl, {
-                    params: { url },
-                    headers: {
-                        'Authorization': `Wordbento-Auth-Key ${REMOTE_TOKEN}`
-                    },
-                    responseType: 'arraybuffer',
-                    timeout: 30000
-                });
-            } else {
-                // 直接读取
-                console.log(`Fetching image directly: ${url}`);
-                response = await axios.get(url, {
-                    headers: {
-                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36',
-                        'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-                        'Accept-Language': 'zh-CN,zh;q=0.9',
-                    },
-                    responseType: 'arraybuffer',
-                    timeout: 30000
-                });
+            // const response = await fetch(url, { mode: 'cors', referrerPolicy: 'no-referrer' });
+            const response = await fetch(url, {
+                method: 'GET',
+                headers: {
+                    // 核心：伪装成 Chrome 浏览器
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36',
+                    'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+                    'Accept-Language': 'zh-CN,zh;q=0.9',
+                    // 注意：通常不要在后端手动设置 Referer，除非你明确知道一个被允许的值
+                },
+                redirect: 'follow' // 确保跟随重定向，但需注意签名丢失风险
+            });            
+            if (!response.ok) {
+                console.log('url fetch failed', url)
+                return { url, error: `HTTP error: ${response.status}` };
             }
-
-            if (response && response.status === 200) {
-                console.log('url fetched successfully', url);
-                return { url, data: response.data };
-            } else {
-                console.log('url fetch failed', url, response?.status);
-                return { url, error: `HTTP error: ${response?.status}` };
-            }
+            const data = await response.arrayBuffer();
+            console.log('url fetched', url)
+            return { url, data };
         } catch (error) {
             console.error(`Fetch failed for ${url}:`, error.message);
             return { url, error: error.message };
